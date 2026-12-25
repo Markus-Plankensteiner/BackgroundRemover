@@ -1,0 +1,5 @@
+# The same line endings everywhere, and patches must never change by a single byte.
+* text=auto eol=lf
+*.brp binary
+*.png binary
+*.ico binary

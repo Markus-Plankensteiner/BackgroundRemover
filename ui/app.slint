@@ -1,0 +1,340 @@
+import { Theme, Keyboard, Icons, Icon, IconButton, Btn, Segments, Separator, TipLayer } from "theme.slint";
+import { Canvas, BusyChip } from "canvas.slint";
+import { CutPanel, PartsPanel, SettingsPanel, ModelItem, PartItem } from "panels.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export { ModelItem, PartItem }
+
+export struct DocItem {
+    id: int,
+    name: string,
+    thumb: image,
+    // 0 waiting, 1 done, 2 failed
+    state: int,
+    current: bool,
+}
+
+export component App inherits Window {
+    title: "Background Remover";
+    icon: @image-url("../assets/icon.png");
+    background: Theme.bg;
+    default-font-family: Theme.font;
+    default-font-size: 13px;
+    preferred-width: 1240px;
+    preferred-height: 800px;
+    min-width: 900px;
+    min-height: 620px;
+
+    in-out property <int> mode;
+    in property <[DocItem]> docs;
+    in property <bool> filled;
+    in property <image> original;
+    in property <image> result;
+    in property <image> overlay;
+    in property <image> result-thumb;
+    in property <bool> has-result;
+    in property <bool> drop-hover;
+    in-out property <bool> settings-open;
+
+    in property <[ModelItem]> cutters;
+    in property <[ModelItem]> models;
+    in property <ModelItem> words-model;
+    in property <int> cutter;
+    in property <bool> clean;
+    in property <bool> trim;
+    in property <bool> fine;
+    in property <[PartItem]> parts;
+    in property <int> selected;
+    in-out property <string> words;
+
+    in property <string> busy;
+    in property <float> busy-share: -1;
+    in property <bool> busy-stop;
+    in property <string> memory;
+    in property <bool> memory-used;
+    in property <string> toast;
+    in property <string> toast-action;
+    in property <bool> toast-bad;
+
+    in property <string> folder;
+    in property <int> device;
+    in property <int> keep;
+    in property <string> version;
+
+    callback open;
+    callback paste;
+    callback mode-picked(int);
+    callback doc-picked(int);
+    callback doc-closed(int);
+    callback choose-cutter(int);
+    callback set-clean(bool);
+    callback set-trim(bool);
+    callback drag-result;
+    callback copy;
+    callback save;
+    callback save-as;
+    callback save-all;
+    callback split;
+    callback set-fine(bool);
+    callback find(string);
+    callback part-clicked(int);
+    callback part-hover(int, bool);
+    callback part-drag(int);
+    callback part-remove(int);
+    callback select-all;
+    callback join;
+    callback hover(float, float, bool);
+    callback click(float, float, bool, bool);
+    callback frame(float, float, float, float);
+    callback canvas-drag(float, float) -> bool;
+    callback stop;
+    callback free-memory;
+    callback toast-clicked;
+    callback toast-closed;
+    callback pick-folder;
+    callback open-folder;
+    callback set-device(int);
+    callback set-keep(int);
+    callback get-model(int);
+    callback remove-model(int);
+    callback model-page(int);
+    callback model-licence(int);
+    callback licences;
+    callback key-remove;
+    callback key-clear;
+
+    public function reset-view() { canvas.reset(); }
+
+    property <int> keyboard-returns: Keyboard.returns;
+    changed keyboard-returns => { keys.focus(); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.modifiers.control && (e.text == "v" || e.text == "V")) { root.paste(); return accept; }
+            if (e.modifiers.control && (e.text == "o" || e.text == "O")) { root.open(); return accept; }
+            if (e.modifiers.control && (e.text == "c" || e.text == "C")) { root.copy(); return accept; }
+            if (e.modifiers.control && (e.text == "s" || e.text == "S")) { if (e.modifiers.shift) { root.save-as(); } else { root.save(); } return accept; }
+            if (e.modifiers.control && (e.text == "a" || e.text == "A") && root.mode == 1) { root.select-all(); return accept; }
+            if (e.text == Key.Escape) { if (root.settings-open) { root.settings-open = false; } else { root.key-clear(); } return accept; }
+            if (e.text == Key.Delete && root.mode == 1) { root.key-remove(); return accept; }
+            if (e.text == " ") { canvas.show-original = true; return accept; }
+            reject
+        }
+        key-released(e) => {
+            if (e.text == " ") { canvas.show-original = false; return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            Rectangle {
+                height: 56px;
+                background: Theme.panel;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        VerticalLayout { alignment: center; Btn { text: "Open"; icon: Icons.open; clicked => { root.open(); } } }
+                        VerticalLayout { alignment: center; Btn { text: "Paste"; icon: Icons.paste; clicked => { root.paste(); } } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Segments { height: 36px; options: ["Remove background", "Split into parts"]; current: root.mode; picked(i) => { root.mode = i; root.mode-picked(i); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: end;
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 30px;
+                                width: chip.preferred-width;
+                                border-radius: 8px;
+                                background: mem.has-hover && root.memory-used ? Theme.hover : transparent;
+                                chip := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    VerticalLayout { alignment: center; Icon { d: Icons.chip; size: 16px; tint: root.memory-used ? Theme.accent : Theme.muted; } }
+                                    Text { text: mem.has-hover && root.memory-used ? "Free " + root.memory : root.memory; font-size: 12px; color: root.memory-used ? Theme.text : Theme.muted; vertical-alignment: center; }
+                                }
+                                mem := TouchArea { mouse-cursor: root.memory-used ? pointer : default; clicked => { if (root.memory-used) { root.free-memory(); } } }
+                            }
+                        }
+                        VerticalLayout { alignment: center; IconButton { icon: Icons.folder; tip: "Open the folder with saved pictures"; clicked => { root.open-folder(); } } }
+                        VerticalLayout { alignment: center; IconButton { icon: Icons.gear; tip: "Settings"; clicked => { root.settings-open = true; } } }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        vertical-stretch: 1;
+                        canvas := Canvas {
+                            width: 100%;
+                            height: 100%;
+                            filled: root.filled;
+                            original: root.original;
+                            result: root.result;
+                            overlay: root.overlay;
+                            has-result: root.has-result;
+                            mode: root.mode;
+                            can-drag: root.has-result;
+                            drop-hover: root.drop-hover;
+                            hover(x, y, on) => { root.hover(x, y, on); }
+                            click(x, y, more, less) => { root.click(x, y, more, less); }
+                            frame(a, b, c, d) => { root.frame(a, b, c, d); }
+                            drag-out(x, y) => { return root.canvas-drag(x, y); }
+                            open => { root.open(); }
+                            paste => { root.paste(); }
+                        }
+                        if root.busy != "": BusyChip {
+                            x: (parent.width - self.width) / 2;
+                            y: 14px;
+                            text: root.busy;
+                            share: root.busy-share;
+                            can-stop: root.busy-stop;
+                            stop => { root.stop(); }
+                        }
+                        if root.toast != "": Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: parent.height - self.height - (root.filled ? 72px : 20px);
+                            width: min(parent.width - 40px, note.preferred-width);
+                            height: note.preferred-height;
+                            border-radius: 12px;
+                            background: #33363f;
+                            border-width: 1px;
+                            border-color: root.toast-bad ? Theme.danger : #444854;
+                            TouchArea { }
+                            note := HorizontalLayout {
+                                padding: 6px;
+                                padding-left: 14px;
+                                spacing: 10px;
+                                if root.toast-bad: VerticalLayout { alignment: center; Icon { d: Icons.warning; size: 17px; tint: Theme.danger; } }
+                                Text { text: root.toast; font-size: 13px; color: Theme.text; vertical-alignment: center; wrap: word-wrap; max-width: 560px; }
+                                if root.toast-action != "": VerticalLayout { alignment: center; Btn { text: root.toast-action; clicked => { root.toast-clicked(); } } }
+                                VerticalLayout { alignment: center; IconButton { width: 30px; height: 30px; icon-size: 14px; icon: Icons.close; tip: "Close"; clicked => { root.toast-closed(); } } }
+                            }
+                        }
+                    }
+                    // All opened pictures, once there is more than one.
+                    if root.docs.length > 1: Rectangle {
+                        height: 84px;
+                        background: Theme.panel;
+                        Rectangle { y: 0; height: 1px; background: Theme.line; }
+                        ScrollView {
+                            HorizontalLayout {
+                                alignment: start;
+                                padding: 10px;
+                                spacing: 8px;
+                                for d in root.docs: Rectangle {
+                                    width: 64px;
+                                    height: 62px;
+                                    border-radius: 9px;
+                                    border-width: 2px;
+                                    border-color: d.current ? Theme.accent : t.has-hover ? Theme.muted : Theme.line;
+                                    background: Theme.bg;
+                                    clip: true;
+                                    accessible-role: button;
+                                    accessible-label: d.name;
+                                    accessible-action-default => { root.doc-picked(d.id); }
+                                    Image { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; source: @image-url("../assets/checker.png"); horizontal-tiling: repeat; vertical-tiling: repeat; }
+                                    Image { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; source: d.thumb; image-fit: contain; opacity: d.state == 1 ? 1 : 0.45; }
+                                    t := TouchArea { mouse-cursor: pointer; clicked => { Keyboard.returns += 1; root.doc-picked(d.id); } }
+                                    if t.has-hover || c.has-hover: Rectangle {
+                                        x: parent.width - 20px;
+                                        y: 4px;
+                                        width: 16px;
+                                        height: 16px;
+                                        border-radius: 8px;
+                                        background: Theme.bg;
+                                        Icon { x: 3px; y: 3px; d: Icons.close; size: 10px; }
+                                    }
+                                    c := TouchArea { x: parent.width - 20px; y: 4px; width: 16px; height: 16px; clicked => { Keyboard.returns += 1; root.doc-closed(d.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 304px;
+                    background: Theme.panel;
+                    Rectangle { x: 0; width: 1px; background: Theme.line; }
+                    if root.mode == 0: CutPanel {
+                        width: 100%;
+                        height: 100%;
+                        models: root.cutters;
+                        chosen: root.cutter;
+                        clean: root.clean;
+                        trim: root.trim;
+                        thumb: root.result-thumb;
+                        ready: root.has-result;
+                        documents: root.docs.length;
+                        choose(i) => { root.choose-cutter(i); }
+                        set-clean(on) => { root.set-clean(on); }
+                        set-trim(on) => { root.set-trim(on); }
+                        drag => { root.drag-result(); }
+                        copy => { root.copy(); }
+                        save => { root.save(); }
+                        save-as => { root.save-as(); }
+                        save-all => { root.save-all(); }
+                    }
+                    if root.mode == 1: PartsPanel {
+                        width: 100%;
+                        height: 100%;
+                        parts: root.parts;
+                        selected: root.selected;
+                        fine: root.fine;
+                        trim: root.trim;
+                        ready: root.filled;
+                        words-model: root.words-model;
+                        words <=> root.words;
+                        split => { root.split(); }
+                        set-fine(on) => { root.set-fine(on); }
+                        set-trim(on) => { root.set-trim(on); }
+                        find(t) => { root.find(t); }
+                        get-words-model => { root.get-model(root.words-model.key); }
+                        part-clicked(i) => { root.part-clicked(i); }
+                        part-hover(i, on) => { root.part-hover(i, on); }
+                        part-drag(i) => { root.part-drag(i); }
+                        part-remove(i) => { root.part-remove(i); }
+                        select-all => { root.select-all(); }
+                        join => { root.join(); }
+                        copy => { root.copy(); }
+                        save => { root.save(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.settings-open: SettingsPanel {
+        width: 100%;
+        height: 100%;
+        models: root.models;
+        folder: root.folder;
+        device: root.device;
+        keep: root.keep;
+        version: root.version;
+        close => { root.settings-open = false; }
+        pick-folder => { root.pick-folder(); }
+        open-folder => { root.open-folder(); }
+        set-device(i) => { root.set-device(i); }
+        set-keep(i) => { root.set-keep(i); }
+        get-model(i) => { root.get-model(i); }
+        remove-model(i) => { root.remove-model(i); }
+        model-page(i) => { root.model-page(i); }
+        model-licence(i) => { root.model-licence(i); }
+        licences => { root.licences(); }
+    }
+    TipLayer { width: 100%; height: 100%; win-width: root.width; win-height: root.height; }
+}

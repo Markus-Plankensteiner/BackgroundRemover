@@ -1,0 +1,440 @@
+import { Theme, Keyboard, Icons, Icon, IconButton, Btn, Toggle, Segments, Separator, Tip } from "theme.slint";
+import { AboutSlint, ScrollView, LineEdit } from "std-widgets.slint";
+
+export struct ModelItem {
+    key: int,
+    name: string,
+    about: string,
+    // Size and memory in words.
+    detail: string,
+    installed: bool,
+    loading: bool,
+    progress: float,
+    licence: string,
+}
+
+export struct PartItem {
+    id: int,
+    name: string,
+    detail: string,
+    thumb: image,
+    selected: bool,
+    hovered: bool,
+}
+
+export component Heading inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.muted;
+}
+
+export component Hint inherits Text {
+    font-size: 12px;
+    color: Theme.muted;
+    wrap: word-wrap;
+}
+
+component Option inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> about;
+    in property <bool> checked;
+    callback toggled(bool);
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+        horizontal-stretch: 1;
+        Text { text: root.title; font-size: 13px; color: Theme.text; wrap: word-wrap; }
+        if root.about != "": Hint { text: root.about; }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
+        Toggle { label: root.title; checked: root.checked; toggled(on) => { root.toggled(on); } }
+    }
+}
+
+component ModelCard inherits Rectangle {
+    in property <ModelItem> item;
+    in property <bool> chosen;
+    callback clicked;
+    border-radius: 10px;
+    border-width: 1.5px;
+    border-color: root.chosen ? Theme.accent : touch.has-hover ? Theme.line.brighter(0.4) : Theme.line;
+    background: root.chosen ? Theme.accent.with-alpha(0.1) : Theme.raised;
+    clip: true;
+    accessible-role: button;
+    accessible-label: item.name;
+    accessible-checked: chosen;
+    accessible-action-default => { root.clicked(); }
+    if root.item.loading: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * root.item.progress; background: Theme.accent; }
+    VerticalLayout {
+        padding: 11px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: root.item.name; font-size: 14px; font-weight: 600; color: Theme.text; horizontal-stretch: 1; }
+            Text { text: root.item.loading ? round(root.item.progress * 100) + "%" : root.item.installed ? "" : root.item.detail; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+            if root.chosen: VerticalLayout { alignment: center; Icon { d: Icons.check; size: 15px; tint: Theme.accent; } }
+        }
+        Hint { text: root.item.about; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Can be dragged into other programs.
+component DragCard inherits Rectangle {
+    in property <image> picture;
+    in property <bool> ready;
+    in property <string> text;
+    callback drag;
+    height: 168px;
+    border-radius: 12px;
+    border-width: 1.5px;
+    border-color: touch.has-hover && root.ready ? Theme.accent : Theme.line;
+    background: Theme.bg;
+    clip: true;
+    Image { x: 1.5px; y: 1.5px; width: parent.width - 3px; height: parent.height - 37px; source: @image-url("../assets/checker.png"); horizontal-tiling: repeat; vertical-tiling: repeat; }
+    if root.ready: Image { x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 50px; source: root.picture; image-fit: contain; }
+    Rectangle {
+        y: parent.height - self.height - 1.5px;
+        x: 1.5px;
+        width: parent.width - 3px;
+        height: 34px;
+        background: Theme.raised;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 7px;
+            VerticalLayout { alignment: center; Icon { d: Icons.drag; size: 16px; tint: root.ready ? Theme.accent : Theme.muted; } }
+            Text { text: root.text; font-size: 12.5px; color: root.ready ? Theme.text : Theme.muted; vertical-alignment: center; }
+        }
+    }
+    touch := TouchArea {
+        property <bool> gone;
+        mouse-cursor: root.ready ? grab : default;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.gone = false; } }
+        moved => {
+            if (self.pressed && !self.gone && root.ready && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 6px) {
+                self.gone = true;
+                root.drag();
+            }
+        }
+    }
+}
+
+export component CutPanel inherits VerticalLayout {
+    in property <[ModelItem]> models;
+    in property <int> chosen;
+    in property <bool> clean;
+    in property <bool> trim;
+    in property <image> thumb;
+    in property <bool> ready;
+    in property <int> documents;
+    callback choose(int);
+    callback set-clean(bool);
+    callback set-trim(bool);
+    callback drag;
+    callback copy;
+    callback save;
+    callback save-as;
+    callback save-all;
+    padding: 16px;
+    spacing: 10px;
+    Heading { text: "Cut out with"; }
+    for m in root.models: ModelCard { item: m; chosen: m.key == root.chosen; clicked => { root.choose(m.key); } }
+    Rectangle { height: 2px; }
+    Option { title: "Clean edges"; about: "Takes the old background's colour out of hair and soft edges"; checked: root.clean; toggled(on) => { root.set-clean(on); } }
+    Option { title: "Trim empty space"; about: "Makes the picture as small as the cutout"; checked: root.trim; toggled(on) => { root.set-trim(on); } }
+    Rectangle { vertical-stretch: 1; }
+    DragCard { picture: root.thumb; ready: root.ready; text: "Drag into any app or folder"; drag => { root.drag(); } }
+    HorizontalLayout {
+        spacing: 8px;
+        Btn { horizontal-stretch: 1; max-width: 1000px; text: "Save"; icon: Icons.save; primary: true; enabled: root.ready; clicked => { root.save(); } }
+        IconButton { icon: Icons.save-as; tip: "Save as (Ctrl+Shift+S)"; enabled: root.ready; clicked => { root.save-as(); } }
+        IconButton { icon: Icons.copy; tip: "Copy (Ctrl+C)"; enabled: root.ready; clicked => { root.copy(); } }
+    }
+    if root.documents > 1: Btn { max-width: 1000px; text: "Save all " + root.documents + " pictures"; icon: Icons.folder; clicked => { root.save-all(); } }
+}
+
+component PartRow inherits Rectangle {
+    in property <PartItem> item;
+    callback clicked;
+    callback hover(bool);
+    callback drag;
+    callback remove;
+    height: 58px;
+    border-radius: 9px;
+    border-width: 1.5px;
+    border-color: item.selected ? Theme.accent : transparent;
+    background: item.selected ? Theme.accent.with-alpha(0.12) : touch.has-hover || item.hovered ? Theme.hover : Theme.raised;
+    accessible-role: button;
+    accessible-label: item.name;
+    accessible-checked: item.selected;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        property <bool> gone;
+        mouse-cursor: grab;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.gone = false; Keyboard.returns += 1; } }
+        moved => {
+            if (self.pressed && !self.gone && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 6px) {
+                self.gone = true;
+                root.drag();
+            }
+        }
+        clicked => { if (!self.gone) { root.clicked(); } }
+        changed has-hover => { root.hover(self.has-hover); }
+    }
+    HorizontalLayout {
+        padding: 5px;
+        spacing: 10px;
+        Rectangle {
+            width: 48px;
+            border-radius: 6px;
+            clip: true;
+            Image { width: 100%; height: 100%; source: @image-url("../assets/checker.png"); horizontal-tiling: repeat; vertical-tiling: repeat; }
+            Image { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; source: root.item.thumb; image-fit: contain; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.item.name; font-size: 13px; color: Theme.text; overflow: elide; }
+            Text { text: root.item.detail; font-size: 11px; color: Theme.muted; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton { width: 28px; height: 28px; icon-size: 13px; icon: Icons.close; tip: "Remove from the list"; tint: Theme.muted; clicked => { root.remove(); } }
+        }
+    }
+}
+
+export component PartsPanel inherits VerticalLayout {
+    in property <[PartItem]> parts;
+    in property <int> selected;
+    in property <bool> fine;
+    in property <bool> trim;
+    in property <bool> ready;
+    in property <ModelItem> words-model;
+    in-out property <string> words;
+    callback split;
+    callback set-fine(bool);
+    callback set-trim(bool);
+    callback find(string);
+    callback get-words-model;
+    callback part-clicked(int);
+    callback part-hover(int, bool);
+    callback part-drag(int);
+    callback part-remove(int);
+    callback select-all;
+    callback join;
+    callback copy;
+    callback save;
+    padding: 16px;
+    spacing: 10px;
+    Heading { text: "Find parts"; }
+    Btn { max-width: 1000px; text: "Split automatically"; icon: Icons.split; primary: root.parts.length == 0; enabled: root.ready; clicked => { root.split(); } }
+    Option { title: "Small details too"; about: ""; checked: root.fine; toggled(on) => { root.set-fine(on); } }
+    if root.words-model.installed: HorizontalLayout {
+        spacing: 6px;
+        field := LineEdit {
+            placeholder-text: "Find by words: cat, man with hat";
+            text <=> root.words;
+            enabled: root.ready;
+            accepted(t) => { root.find(t); Keyboard.returns += 1; }
+            // Without marked text there is nothing to copy here, so the picture is meant.
+            key-pressed(e) => {
+                if (e.modifiers.control && (e.text == "c" || e.text == "C") && !self.has-selection) { root.copy(); return accept; }
+                reject
+            }
+        }
+        IconButton { icon: Icons.search; tip: "Find everything that matches"; enabled: root.ready && root.words != ""; clicked => { root.find(root.words); } }
+    }
+    if !root.words-model.installed: Rectangle {
+        border-radius: 10px;
+        background: Theme.raised;
+        clip: true;
+        if root.words-model.loading: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * root.words-model.progress; background: Theme.accent; }
+        HorizontalLayout {
+            padding: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: "Find by words"; font-size: 13px; color: Theme.text; }
+                Hint { text: root.words-model.loading ? "Downloading " + round(root.words-model.progress * 100) + "%" : "Optional, " + root.words-model.detail; }
+            }
+            if !root.words-model.loading: VerticalLayout { alignment: center; IconButton { icon: Icons.download; tip: "Download " + root.words-model.name; tint: Theme.accent; clicked => { root.get-words-model(); } } }
+        }
+    }
+    Hint {
+        text: root.parts.length == 0 ? "Or click a thing in the picture, or draw a frame around it."
+            : root.selected == 0 ? "Click parts to select them. If one is missing, click it in the picture or draw a frame."
+            : "To correct a selected part, Shift+click in the picture what is missing and right-click what is too much.";
+    }
+    HorizontalLayout {
+        padding-top: 4px;
+        Heading { text: root.parts.length == 0 ? "Parts" : root.selected > 0 ? root.selected + " of " + root.parts.length + " selected" : root.parts.length + " parts"; vertical-alignment: center; horizontal-stretch: 1; }
+        if root.parts.length > 0: TouchArea {
+            width: all.preferred-width;
+            height: 20px;
+            mouse-cursor: pointer;
+            clicked => { Keyboard.returns += 1; root.select-all(); }
+            all := Text { text: root.selected == root.parts.length ? "Select none" : "Select all"; font-size: 12px; color: Theme.accent; vertical-alignment: center; }
+        }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        min-height: 80px;
+        VerticalLayout {
+            alignment: start;
+            spacing: 5px;
+            padding-right: 10px;
+            for p in root.parts: PartRow {
+                item: p;
+                clicked => { root.part-clicked(p.id); }
+                hover(on) => { root.part-hover(p.id, on); }
+                drag => { root.part-drag(p.id); }
+                remove => { root.part-remove(p.id); }
+            }
+        }
+    }
+    if root.parts.length > 0: Hint { text: "Drag parts from here or from the picture into any app or folder."; }
+    Option { title: "Trim empty space"; about: root.trim ? "" : "Every part keeps its place in the full picture"; checked: root.trim; toggled(on) => { root.set-trim(on); } }
+    HorizontalLayout {
+        spacing: 8px;
+        Btn { horizontal-stretch: 1; max-width: 1000px; text: root.selected > 0 ? "Save " + root.selected : "Save all"; icon: Icons.save; primary: root.parts.length > 0; enabled: root.parts.length > 0; clicked => { root.save(); } }
+        IconButton { icon: Icons.join; tip: "Join the selected parts"; enabled: root.selected > 1; clicked => { root.join(); } }
+        IconButton { icon: Icons.copy; tip: "Copy the selection (Ctrl+C)"; enabled: root.selected > 0; clicked => { root.copy(); } }
+    }
+}
+
+component Link inherits TouchArea {
+    in property <string> text;
+    width: t.preferred-width;
+    height: 18px;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    t := Text { text: root.text; font-size: 12px; color: root.has-hover ? Theme.accent-hover : Theme.accent; vertical-alignment: center; }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> about;
+    spacing: 14px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text { text: root.title; font-size: 13px; color: Theme.text; }
+        if root.about != "": Hint { text: root.about; }
+    }
+    VerticalLayout { alignment: center; horizontal-stretch: 0; HorizontalLayout { spacing: 8px; @children } }
+}
+
+export component SettingsPanel inherits Rectangle {
+    in property <[ModelItem]> models;
+    in property <string> folder;
+    in property <int> device;
+    in property <int> keep;
+    in property <string> version;
+    callback close;
+    callback pick-folder;
+    callback open-folder;
+    callback set-device(int);
+    callback set-keep(int);
+    callback get-model(int);
+    callback remove-model(int);
+    callback model-page(int);
+    callback model-licence(int);
+    callback licences;
+    background: #000000a0;
+    TouchArea { clicked => { root.close(); } scroll-event(e) => { accept } }
+    Rectangle {
+        width: min(640px, parent.width - 40px);
+        height: min(690px, parent.height - 40px);
+        border-radius: 16px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        clip: true;
+        TouchArea { }
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 22px;
+                Text { text: "Settings"; font-size: 17px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                IconButton { icon: Icons.close; tip: "Close (Esc)"; clicked => { root.close(); } }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 16px;
+                    alignment: start;
+                    Row {
+                        title: "Save pictures in";
+                        about: root.folder;
+                        Btn { text: "Change"; clicked => { root.pick-folder(); } }
+                        Btn { text: "Open"; clicked => { root.open-folder(); } }
+                    }
+                    Row {
+                        title: "Calculate with";
+                        about: "The processor needs no graphics memory. Cutting out takes about 15 seconds, splitting a minute";
+                        Segments { options: ["Graphics card", "Processor"]; current: root.device; picked(i) => { root.set-device(i); } }
+                    }
+                    Row {
+                        title: "Free the graphics memory";
+                        about: "Loading a model again takes one to four seconds";
+                        Segments { options: ["Right away", "After 1 min", "After 10 min"]; current: root.keep; picked(i) => { root.set-keep(i); } }
+                    }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "AI models"; font-size: 14px; font-weight: 600; color: Theme.text; }
+                    Hint { text: "They come straight from Hugging Face, need no account and run only on this computer. Only one of them uses graphics memory at a time."; }
+                    for m in root.models: Rectangle {
+                        border-radius: 10px;
+                        background: Theme.raised;
+                        clip: true;
+                        if m.loading: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * m.progress; background: Theme.accent; }
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 3px;
+                                horizontal-stretch: 1;
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 10px;
+                                    Text { text: m.name; font-size: 13.5px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                                    Link { text: "Model page"; clicked => { root.model-page(m.key); } }
+                                    Link { text: m.licence; clicked => { root.model-licence(m.key); } }
+                                }
+                                Hint { text: m.about; }
+                                Hint { text: m.loading ? "Downloading " + round(m.progress * 100) + "%" : m.detail; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                if m.installed: IconButton { icon: Icons.trash; tip: "Delete from this computer"; clicked => { root.remove-model(m.key); } }
+                                if !m.installed: IconButton { icon: m.loading ? Icons.close : Icons.download; tip: m.loading ? "Stop" : "Download"; tint: Theme.accent; clicked => { root.get-model(m.key); } }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 3px;
+                            horizontal-stretch: 1;
+                            Text { text: "Background Remover " + root.version; font-size: 13px; color: Theme.text; }
+                            Hint { text: "Your pictures never leave this computer."; }
+                            HorizontalLayout { alignment: start; Link { text: "Licences of models and libraries"; clicked => { root.licences(); } } }
+                        }
+                        AboutSlint { width: 150px; height: 76px; horizontal-stretch: 0; }
+                    }
+                }
+            }
+        }
+    }
+}

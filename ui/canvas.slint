@@ -1,0 +1,255 @@
+import { Theme, Keyboard, Icons, Icon, IconButton, Btn, Separator } from "theme.slint";
+import { Spinner } from "std-widgets.slint";
+
+// The picture with zoom, pan, clicks and dragging out.
+export component Canvas inherits Rectangle {
+    in property <bool> filled;
+    in property <image> original;
+    in property <image> result;
+    in property <image> overlay;
+    in property <bool> has-result;
+    // 0 removes the background, 1 works with parts.
+    in property <int> mode;
+    in property <bool> can-drag;
+    in property <bool> drop-hover;
+    in property <bool> picking;
+    in-out property <bool> show-original;
+    out property <float> zoom: 1;
+
+    // Positions run from 0 to 1 inside the picture.
+    callback hover(float, float, bool);
+    callback click(float, float, bool, bool);
+    callback frame(float, float, float, float);
+    callback drag-out(float, float) -> bool;
+    callback open;
+    callback paste;
+
+    property <length> pan-x;
+    property <length> pan-y;
+    property <length> pic-w: self.original.width * 1px;
+    property <length> pic-h: self.original.height * 1px;
+    property <float> base: self.pic-w <= 0px ? 1 : min(3, min((self.width - 48px) / self.pic-w, (self.height - 48px) / self.pic-h));
+    property <length> shown-w: self.pic-w * self.base * self.zoom;
+    property <length> shown-h: self.pic-h * self.base * self.zoom;
+    property <length> left: (self.width - self.shown-w) / 2 + self.pan-x;
+    property <length> top: (self.height - self.shown-h) / 2 + self.pan-y;
+    // A frame being drawn with the mouse.
+    property <bool> framing;
+    property <length> from-x;
+    property <length> from-y;
+    property <length> to-x;
+    property <length> to-y;
+
+    clip: true;
+    background: Theme.bg;
+
+    public function reset() {
+        root.zoom = 1;
+        root.pan-x = 0;
+        root.pan-y = 0;
+    }
+
+    public function zoom-by(k: float, x: length, y: length) {
+        let z = max(1, min(24, root.zoom * k));
+        let real = z / root.zoom;
+        // The spot under the pointer stays where it is.
+        let dx = x - root.width / 2 - root.pan-x;
+        let dy = y - root.height / 2 - root.pan-y;
+        root.zoom = z;
+        root.pan-x = z == 1 ? 0 : root.pan-x + dx * (1 - real);
+        root.pan-y = z == 1 ? 0 : root.pan-y + dy * (1 - real);
+    }
+
+    if root.filled: Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.shown-w;
+        height: root.shown-h;
+        clip: true;
+        if root.mode == 0 && !root.show-original: Image {
+            width: 100%;
+            height: 100%;
+            source: @image-url("../assets/checker.png");
+            horizontal-tiling: repeat;
+            vertical-tiling: repeat;
+        }
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.mode == 0 && root.has-result && !root.show-original ? root.result : root.original;
+            image-rendering: root.base * root.zoom > 4 ? pixelated : smooth;
+        }
+        if root.mode == 1 && !root.show-original: Image {
+            width: 100%;
+            height: 100%;
+            source: root.overlay;
+            image-rendering: smooth;
+        }
+    }
+    if root.framing: Rectangle {
+        x: min(root.from-x, root.to-x);
+        y: min(root.from-y, root.to-y);
+        width: abs(root.to-x - root.from-x);
+        height: abs(root.to-y - root.from-y);
+        border-width: 1.5px;
+        border-color: Theme.accent;
+        background: Theme.accent.with-alpha(0.12);
+    }
+
+    area := TouchArea {
+        property <length> down-x;
+        property <length> down-y;
+        property <length> last-x;
+        property <length> last-y;
+        // 0 nothing, 1 left button, 2 moving the picture, 3 drawing a frame, 4 handed over to Windows, 5 right button
+        property <int> grip;
+        function px(v: length) -> float { return (v - root.left) / root.shown-w; }
+        function py(v: length) -> float { return (v - root.top) / root.shown-h; }
+        enabled: root.filled;
+        mouse-cursor: self.grip == 2 ? grabbing : root.mode == 0 ? (root.can-drag ? grab : default) : crosshair;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                Keyboard.returns += 1;
+                self.down-x = self.mouse-x;
+                self.down-y = self.mouse-y;
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+                self.grip = e.button == PointerEventButton.left ? 1 : e.button == PointerEventButton.middle || root.mode == 0 ? 2 : 5;
+            } else if (e.kind == PointerEventKind.up) {
+                if (self.grip == 1 && root.mode == 1) {
+                    root.click(self.px(self.mouse-x), self.py(self.mouse-y), e.modifiers.shift, false);
+                } else if (self.grip == 5) {
+                    root.click(self.px(self.mouse-x), self.py(self.mouse-y), false, true);
+                } else if (self.grip == 3) {
+                    root.framing = false;
+                    root.frame(self.px(min(root.from-x, root.to-x)), self.py(min(root.from-y, root.to-y)), self.px(max(root.from-x, root.to-x)), self.py(max(root.from-y, root.to-y)));
+                }
+                self.grip = 0;
+            } else if (e.kind == PointerEventKind.cancel) {
+                root.framing = false;
+                self.grip = 0;
+            } else if (e.kind == PointerEventKind.move) {
+                if (self.grip == 0) {
+                    root.hover(self.px(self.mouse-x), self.py(self.mouse-y), true);
+                } else if (self.grip == 2) {
+                    root.pan-x += self.mouse-x - self.last-x;
+                    root.pan-y += self.mouse-y - self.last-y;
+                    self.last-x = self.mouse-x;
+                    self.last-y = self.mouse-y;
+                } else if (self.grip == 1 && abs(self.mouse-x - self.down-x) + abs(self.mouse-y - self.down-y) > 6px) {
+                    if (!e.modifiers.control && root.drag-out(self.px(self.down-x), self.py(self.down-y))) {
+                        self.grip = 4;
+                    } else if (root.mode == 1) {
+                        root.from-x = self.down-x;
+                        root.from-y = self.down-y;
+                        root.framing = true;
+                        self.grip = 3;
+                    }
+                }
+                if (self.grip == 3) {
+                    root.to-x = self.mouse-x;
+                    root.to-y = self.mouse-y;
+                }
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) { root.hover(0, 0, false); }
+        }
+        scroll-event(e) => {
+            root.zoom-by(e.delta-y > 0 ? 1.2 : 1 / 1.2, self.mouse-x, self.mouse-y);
+            accept
+        }
+    }
+
+    // Nothing opened yet.
+    if !root.filled: VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 84px;
+                height: 84px;
+                border-radius: 24px;
+                background: Theme.accent.with-alpha(0.14);
+                Icon { x: 22px; y: 22px; d: Icons.picture; size: 40px; tint: Theme.accent; }
+            }
+        }
+        Text { text: "Drop a picture here"; font-size: 24px; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
+        Text { text: "Straight from your browser, from a folder, or paste it with Ctrl+V"; font-size: 14px; color: Theme.muted; horizontal-alignment: center; }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            padding-top: 8px;
+            Btn { text: "Open a picture"; icon: Icons.open; primary: true; clicked => { root.open(); } }
+            Btn { text: "Paste"; icon: Icons.paste; clicked => { root.paste(); } }
+        }
+    }
+
+    // Zoom and comparison.
+    if root.filled: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 14px;
+        width: bar.preferred-width;
+        height: 44px;
+        border-radius: 12px;
+        background: Theme.panel.with-alpha(0.94);
+        border-width: 1px;
+        border-color: Theme.line;
+        // Clicks between the buttons must not reach the picture.
+        TouchArea { }
+        bar := HorizontalLayout {
+            padding: 4px;
+            spacing: 2px;
+            IconButton { icon: Icons.minus; tip: "Zoom out"; enabled: root.zoom > 1; clicked => { root.zoom-by(1 / 1.5, root.width / 2, root.height / 2); } }
+            Text { width: 48px; text: round(root.base * root.zoom * 100) + "%"; font-size: 12px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: center; }
+            IconButton { icon: Icons.plus; tip: "Zoom in"; clicked => { root.zoom-by(1.5, root.width / 2, root.height / 2); } }
+            IconButton { icon: Icons.fit; tip: "Show the whole picture"; clicked => { root.reset(); } }
+            VerticalLayout { alignment: center; padding-left: 4px; padding-right: 4px; Separator { } }
+            IconButton { icon: Icons.eye; tip: root.show-original ? "Show the result" : "Compare with the original (hold Space)"; active: root.show-original; clicked => { root.show-original = !root.show-original; } }
+        }
+    }
+
+    if root.drop-hover: Rectangle {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: parent.height - 20px;
+        border-radius: 16px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        background: Theme.bg.with-alpha(0.82);
+        VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            HorizontalLayout { alignment: center; Icon { d: Icons.download; size: 44px; tint: Theme.accent; } }
+            Text { text: "Let go to open it"; font-size: 20px; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
+        }
+    }
+}
+
+// What the app is doing right now.
+export component BusyChip inherits Rectangle {
+    in property <string> text;
+    // Below 0 if unknown.
+    in property <float> share: -1;
+    in property <bool> can-stop;
+    callback stop;
+    width: row.preferred-width;
+    height: 40px;
+    border-radius: 12px;
+    background: Theme.panel.with-alpha(0.96);
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    TouchArea { }
+    if root.share >= 0: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * min(1, root.share); background: Theme.accent; }
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: root.can-stop ? 4px : 16px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Spinner { width: 18px; height: 18px; indeterminate: true; } }
+        Text { text: root.text; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+        if root.can-stop: VerticalLayout { alignment: center; IconButton { width: 30px; height: 30px; icon-size: 14px; icon: Icons.close; tip: "Stop"; clicked => { root.stop(); } } }
+    }
+}
