@@ -90,6 +90,60 @@ pub fn ramp(v: f32, from: f32, to: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Finds other things next to the selected one that the background model also takes for foreground, 0 to 1.
+///
+/// Hair is thin, and fur fades out close to the object. Something thick that goes on beyond `reach`, or that is not
+/// connected with the object at all, belongs to somebody else.
+fn strangers(mask: &Plane, fine: &Plane, reach: &Plane, r: usize) -> Plane {
+    // A coarse grid is enough and quick. `r` is about four cells long.
+    let cell = (r / 4).max(1) as u32;
+    let k = r.div_ceil(cell as usize);
+    let (w, h) = (mask.w.div_ceil(cell), mask.h.div_ceil(cell));
+    let (m, f, far) = (mask.scale(w, h), fine.scale(w, h), reach.scale(w, h));
+    let n = (w * h) as usize;
+    let plane = |on: &dyn Fn(usize) -> bool| Plane { w, h, v: (0..n).map(|i| on(i) as u8 as f32).collect() };
+    let outside = |i: usize| m.v[i] < 0.5;
+    // Leaves only what is thicker than the error that the mask's border may have.
+    let half = (k * 5 / 8).max(1);
+    let core = blur(&plane(&|i| outside(i) && f.v[i] > 0.5), half);
+    let thick = blur(&plane(&|i| core.v[i] > 0.999), half);
+    let thick = |i: usize| thick.v[i] > 1e-4 && outside(i) && f.v[i] > 0.5;
+    let spread = |from: Vec<usize>, steps: usize, through: &dyn Fn(usize) -> bool| -> Vec<bool> {
+        let mut seen = vec![false; n];
+        from.iter().for_each(|i| seen[*i] = true);
+        let mut edge = from;
+        for _ in 0..steps {
+            let mut next = vec![];
+            for i in edge {
+                let (x, y) = (i % w as usize, i / w as usize);
+                for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w as usize, i + 1), (y > 0, i.wrapping_sub(w as usize)), (y + 1 < h as usize, i + w as usize)] {
+                    if ok && !seen[j] && through(j) {
+                        seen[j] = true;
+                        next.push(j);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            edge = next;
+        }
+        seen
+    };
+    // The strip that `reach` covers is about three times `r` wide.
+    let beyond = spread((0..n).filter(|i| thick(*i) && far.v[*i] < 0.005).collect(), k * 5, &thick);
+    let own = spread((0..n).filter(|i| !outside(*i)).collect(), usize::MAX, &|i| f.v[i] > 0.3);
+    let found: Vec<usize> = (0..n).filter(|i| beyond[*i] || thick(*i) && !own[*i]).collect();
+    if found.is_empty() {
+        return Plane::new(mask.w, mask.h);
+    }
+    // Their soft edges go with them, and so do thin pieces that only hang together with them, such as a blade in a hand.
+    let soft = spread(found.clone(), k * 2, &|i| outside(i) && f.v[i] > 0.03);
+    let thin = spread(found, k * 4, &|i| outside(i) && f.v[i] > 0.03 && !own[i]);
+    let near = blur(&plane(&|i| soft[i] || thin[i]), k / 2);
+    Plane { w, h, v: near.v.iter().map(|v| ramp(*v, 0.0, 0.5)).collect() }.scale(mask.w, mask.h)
+}
+
 /// Joins what is selected (`mask`, reliable about which object, but with coarse borders) with what the background
 /// model says (`fine`, precise borders, but it knows nothing about the selection).
 ///
@@ -107,11 +161,12 @@ pub fn join(p: &Picture, mask: &Plane, fine: &Plane, r: usize) -> Plane {
         each2(&s, &n, |s, n| if n > 1e-4 { s / n } else { -1.0 })
     };
     let (inner, outer) = (share(true), share(false));
+    let others = strangers(mask, fine, &far, r);
     let v = (0..mask.v.len())
         .into_par_iter()
         .map(|i| {
             // The models agree here if the object counts as foreground and its surroundings do not.
-            let trust = ramp(inner.v[i], 0.55, 0.85) * (1.0 - ramp(outer.v[i], 0.3, 0.6));
+            let trust = ramp(inner.v[i], 0.55, 0.85) * (1.0 - ramp(outer.v[i], 0.3, 0.6)) * (1.0 - others.v[i].clamp(0.0, 1.0));
             // Fine hair may reach out further than the coarse mask does.
             let reach = ramp(far.v[i], 0.0, 0.08);
             // Firmly inside the selection nothing gets lost, unless the fine model sees glass or a gap there.
@@ -303,5 +358,38 @@ mod tests {
         let all = Plane { v: vec![1.0; 200 * 200], ..fine.clone() };
         let j = join(&p, &rough, &all, 8);
         assert!(j.v[0] < 0.01 && j.v[100 * 200 + 100] > 0.99 && err(&j) < 0.02, "{}", err(&j));
+    }
+
+    /// A disc is selected. The background model sees the same disc and also whatever `more` adds.
+    fn joined_with(more: impl Fn(i32, i32) -> bool) -> (Plane, Plane) {
+        let (p, disc) = disc(200);
+        let mut fine = disc.clone();
+        for i in 0..fine.v.len() {
+            if more((i % 200) as i32, (i / 200) as i32) {
+                fine.v[i] = 1.0;
+            }
+        }
+        (join(&p, &disc, &fine, 8), disc)
+    }
+
+    #[test]
+    fn a_neighbour_leaves_no_scraps() {
+        // The disc ends at 160. One neighbour touches it and goes on to the border, the other one has a gap in between.
+        for from in [150, 166] {
+            let (j, disc) = joined_with(|x, y| x >= from && (90..115).contains(&y));
+            let left = (0..j.v.len()).filter(|i| i % 200 > 165).map(|i| j.v[i]).fold(0.0, f32::max);
+            assert!(left < 0.1, "from {from}: {left} is left");
+            let lost = (0..j.v.len()).filter(|i| disc.v[*i] > 0.99).map(|i| 1.0 - j.v[i]).fold(0.0, f32::max);
+            assert!(lost < 0.1, "from {from}: the object lost {lost}");
+        }
+    }
+
+    #[test]
+    fn hair_stays() {
+        // Strands three pixels wide that reach out further than the mask.
+        let (j, _) = joined_with(|x, y| (150..172).contains(&x) && (80..120).contains(&y) && y % 10 < 3);
+        for y in [81, 91, 101, 111] {
+            assert!(j.v[y * 200 + 166] > 0.9, "strand at {y}: {}", j.v[y * 200 + 166]);
+        }
     }
 }

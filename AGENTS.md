@@ -50,6 +50,8 @@ Rules for tests:
   fail or silently run on the processor and get very slow. `bench ... profile=file` shows where each step runs.
 - **Scaling a part of a mask.** `Plane::scale_part` scales one direction after the other on purpose. `fast_image_resize`
   5.5 mixes up rows at some positions when it does both at once, and a release build does not notice.
+- **Neighbours in the cutout.** The background models also see whoever stands next to the selected thing.
+  `matting::strangers` takes them out again. Compare hair, fur and thin things with both models after changing it.
 - **Keyboard.** A Slint text field keeps the keyboard until something takes it back, and then no shortcut works. Everything
   that can be clicked therefore counts up `Keyboard.returns`.
 - **SAM 3 and descriptions.** It says that most descriptions are not in the picture at all, although the right thing gets
