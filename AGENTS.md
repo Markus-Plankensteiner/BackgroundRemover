@@ -48,6 +48,8 @@ Rules for tests:
   numbers into an error, and the processor then takes over.
 - **DirectML's gaps.** It has no `GridSample` of operator set 20 and refuses `Reshape` with `allowzero`. Such steps either
   fail or silently run on the processor and get very slow. `bench ... profile=file` shows where each step runs.
+- **Scaling a part of a mask.** `Plane::scale_part` scales one direction after the other on purpose. `fast_image_resize`
+  5.5 mixes up rows at some positions when it does both at once, and a release build does not notice.
 - **Keyboard.** A Slint text field keeps the keyboard until something takes it back, and then no shortcut works. Everything
   that can be clicked therefore counts up `Keyboard.returns`.
 - **SAM 3 and descriptions.** It says that most descriptions are not in the picture at all, although the right thing gets

@@ -212,14 +212,22 @@ impl Plane {
     pub fn scale_part(&self, part: [f64; 4], w: u32, h: u32) -> Plane {
         let bytes: Vec<u8> = self.v.iter().flat_map(|f| f.to_ne_bytes()).collect();
         let src = fr::images::Image::from_vec_u8(self.w, self.h, bytes, fr::PixelType::F32).expect("plane size");
-        let mut dst = fr::images::Image::new(w.max(1), h.max(1), fr::PixelType::F32);
+        let (w, h) = (w.max(1), h.max(1));
         let (sw, sh) = (self.w as f64, self.h as f64);
         let (x, y) = ((part[0] * sw).clamp(0.0, sw - 0.01), (part[1] * sh).clamp(0.0, sh - 0.01));
         let (pw, ph) = ((part[2] * sw).clamp(0.01, sw - x), (part[3] * sh).clamp(0.01, sh - y));
-        let o = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::CatmullRom)).crop(x, y, pw, ph);
-        fr::Resizer::new().resize(&src, &mut dst, &o).expect("scaling");
+        // One direction after the other. When fast_image_resize 5.5 does both at once, it takes the first row it needs
+        // for the topmost one. At some positions that is wrong by one, and the rows get mixed up without any error.
+        let pass = |src: &fr::images::Image, w: u32, h: u32, part: [f64; 4]| {
+            let mut dst = fr::images::Image::new(w, h, fr::PixelType::F32);
+            let o = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::CatmullRom)).crop(part[0], part[1], part[2], part[3]);
+            fr::Resizer::new().resize(src, &mut dst, &o).expect("scaling");
+            dst
+        };
+        let wide = pass(&src, w, self.h, [x, 0.0, pw, sh]);
+        let dst = pass(&wide, w, h, [0.0, y, w as f64, ph]);
         let v = dst.buffer().chunks_exact(4).map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]])).collect();
-        Plane { w: w.max(1), h: h.max(1), v }
+        Plane { w, h, v }
     }
 
     pub fn scale(&self, w: u32, h: u32) -> Plane {
@@ -237,6 +245,30 @@ mod tests {
             c.copy_from_slice(&[i as u8 * 10, 200, 255 - i as u8, 255]);
         }
         p
+    }
+
+    /// The library gets rows wrong at some positions if it scales both ways at once.
+    #[test]
+    fn parts_are_scaled_right_at_every_position() {
+        let n = 288usize;
+        let slope = Plane::from_values(n as u32, n as u32, (0..n * n).map(|i| (i / n) as f32 + (i % n) as f32 * 0.5).collect());
+        let mut wrong = vec![];
+        for side in [480usize, 1080, 1440] {
+            for at in (0..side - 100).step_by(if side == 480 { 1 } else { 3 }) {
+                let (k, f) = (n as f64 / side as f64, at as f64 / side as f64);
+                let o = slope.scale_part([f, f, 40.0 / side as f64, 40.0 / side as f64], 40, 40);
+                let off = (0..1600).map(|i| {
+                    let (x, y) = ((at + i % 40) as f64 + 0.5, (at + i / 40) as f64 + 0.5);
+                    // At the borders of the plane there is nothing to interpolate with.
+                    if y * k < 2.0 || x * k < 2.0 { 0.0 } else { (o.v[i] as f64 - (y * k - 0.5) - (x * k - 0.5) * 0.5).abs() }
+                });
+                let off = off.fold(0.0, f64::max);
+                if off > 0.01 {
+                    wrong.push((side, at, off.round()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} positions, for example {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
     }
 
     #[test]
